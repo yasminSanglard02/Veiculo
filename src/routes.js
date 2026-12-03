@@ -1,12 +1,21 @@
 const express = require('express');
-const controller = require('./controllers/controllerProd');
+const controllerVeiculos = require('./controllers/controllerVeiculos');
+const controllerUsuarios = require('./controllers/controllerUsuarios');
+const auth = require('./middlewares/auth');
 
 const router = express.Router();
 
-router.get('/veiculos', controller.listar);
-router.get('/veiculos/:id', controller.buscarPorId);
-router.post('/veiculos', controller.criar);
-router.put('/veiculos/:id', controller.atualizar);
-router.delete('/veiculos/:id', controller.remover);
+// Usuários (públicas)
+router.post('/usuarios', controllerUsuarios.createUser);
+router.post('/login', controllerUsuarios.authUser);
+
+// Veículos - consultas (públicas)
+router.get('/veiculos', controllerVeiculos.listar);
+router.get('/veiculos/:id', controllerVeiculos.buscarPorId);
+
+// Veículos - alterações (protegidas por token)
+router.post('/veiculos', auth, controllerVeiculos.criar);
+router.put('/veiculos/:id', auth, controllerVeiculos.atualizar);
+router.delete('/veiculos/:id', auth, controllerVeiculos.remover);
 
 module.exports = router;

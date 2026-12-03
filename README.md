@@ -12,20 +12,38 @@ Nome do aluno: Yasmin Sanglard Xavier
 - Knex (query builder) + `pg`
 - dotenv
 - cors
+- bcrypt (hash de senha) — Etapa 2
+- jsonwebtoken (JWT) — Etapa 2
+
+## Etapa 2 — Autenticação e proteção de rotas
+
+Nesta etapa a API passou a exigir autenticação para alterar dados:
+
+- Cadastro de usuários com senha criptografada (`bcrypt.hash(senha, 10)`).
+- Login com emissão de token JWT (`jwt.sign`), com expiração definida em `JWT_EXPIRES_IN`.
+- Middleware `src/middlewares/auth.js`, que valida o token (`jwt.verify`) e protege `POST`, `PUT` e `DELETE` de `/veiculos`.
+- As rotas `GET` continuam públicas.
+- O segredo do JWT fica na variável de ambiente `JWT_SECRET` (nunca no código).
 
 ## Estrutura do projeto
 
 ```
 ├── server.js                       # Inicializa o Express
-├── knexfile.js                     # Configuração do Knex (client pg, SSL)
+├── knexfile.js                     # Configuração do Knex (client pg, SSL, migrations)
 ├── .env                            # Variáveis de ambiente (NÃO versionado)
-├── .env.example                    # Modelo do .env
+├── .env.example                    # Modelo do .env (sem valores reais)
 └── src
-    ├── routes.js                   # Rotas
+    ├── routes.js                   # Rotas (públicas e protegidas)
     ├── controllers
-    │   └── controllerProd.js       # Validações e regras das rotas
+    │   ├── controllerVeiculos.js   # CRUD de veículos
+    │   └── controllerUsuarios.js   # Cadastro (createUser) e login (authUser)
+    ├── middlewares
+    │   └── auth.js                 # Validação do token JWT
     └── database
-        └── db.js                   # Instância do Knex (acesso a dados)
+        ├── db.js                   # Instância do Knex (acesso a dados)
+        ├── usuarios.sql            # Script SQL da tabela usuarios (alternativa)
+        └── migrations
+            └── 20261128000000_create_usuarios.js
 ```
 
 ## Como executar
@@ -36,14 +54,30 @@ Nome do aluno: Yasmin Sanglard Xavier
    npm install
    ```
 
-2. Crie o arquivo `.env` na raiz (use o `.env.example` como modelo) com a `DATABASE_URL` informada no enunciado:
+2. Crie o arquivo `.env` na raiz (use o `.env.example` como modelo):
 
    ```
    DATABASE_URL='postgresql://usuario:senha@host/banco?sslmode=require&channel_binding=require'
+   JWT_SECRET=um-texto-longo-aleatorio-e-dificil-de-adivinhar
+   JWT_EXPIRES_IN=1h
    PORT=3000
    ```
 
-3. Inicie o servidor:
+   Dica para gerar um segredo forte:
+
+   ```bash
+   node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+   ```
+
+3. Crie a tabela `usuarios` (uma das opções):
+
+   ```bash
+   npm run migrate
+   ```
+
+   ou rode o script `src/database/usuarios.sql` no SQL Editor do Neon.
+
+4. Inicie o servidor:
 
    ```bash
    npm run dev     # desenvolvimento (reinicia ao salvar)
@@ -53,6 +87,16 @@ Nome do aluno: Yasmin Sanglard Xavier
 O servidor sobe em `http://localhost:3000` (ou na porta definida em `PORT`).
 
 ## Banco de dados
+
+Tabela `usuarios` (Etapa 2):
+
+| Coluna | Tipo | Restrições |
+|---|---|---|
+| id | SERIAL | PRIMARY KEY |
+| nome | VARCHAR(100) | NOT NULL |
+| email | VARCHAR(150) | NOT NULL, UNIQUE |
+| senha | VARCHAR(100) | NOT NULL (guarda apenas o hash bcrypt, 60 caracteres) |
+| level | INT | NOT NULL, DEFAULT 1 (1 = comum, 2 = administrador) |
 
 Tabela `veiculos` (banco `banco`, no Neon):
 
@@ -76,13 +120,66 @@ SELECT enum_range(NULL::status_producao_enum);
 
 ## Rotas
 
-| Método | Rota | Descrição | Sucesso | Erros |
-|---|---|---|---|---|
-| GET | /veiculos | Lista todos | 200 + array | 500 |
-| GET | /veiculos/:id | Busca por id | 200 + objeto | 400 (id inválido), 404 |
-| POST | /veiculos | Cadastra | 201 + veículo criado | 400 (dados inválidos) |
-| PUT | /veiculos/:id | Atualiza | 200 + veículo atualizado | 400, 404 |
-| DELETE | /veiculos/:id | Remove | 204 (sem conteúdo) | 400 (id inválido), 404 |
+| Método | Rota | Acesso | Descrição | Sucesso | Erros |
+|---|---|---|---|---|---|
+| POST | /usuarios | Público | Cadastra usuário (senha com hash) | 201 + `id, nome, email, level` | 400, 409 (e-mail já cadastrado) |
+| POST | /login | Público | Valida e-mail/senha e devolve token JWT | 200 + `token` | 400, 401 (credenciais inválidas) |
+| GET | /veiculos | Público | Lista todos | 200 + array | 500 |
+| GET | /veiculos/:id | Público | Busca por id | 200 + objeto | 400 (id inválido), 404 |
+| POST | /veiculos | **Protegido** | Cadastra | 201 + veículo criado | 401, 400 (dados inválidos) |
+| PUT | /veiculos/:id | **Protegido** | Atualiza | 200 + veículo atualizado | 401, 400, 404 |
+| DELETE | /veiculos/:id | **Protegido** | Remove | 204 (sem conteúdo) | 401, 400 (id inválido), 404 |
+
+Nas rotas protegidas é obrigatório enviar o cabeçalho:
+
+```
+Authorization: Bearer <token>
+```
+
+### Cadastro de usuário — `POST /usuarios`
+
+```json
+{ "nome": "Maria Silva", "email": "maria@email.com", "senha": "123456" }
+```
+
+- `nome`, `email` e `senha` são obrigatórios; a senha precisa ter pelo menos 6 caracteres (senão `400`).
+- `level` é opcional (padrão `1`; aceita `1` ou `2`).
+- A senha é gravada apenas como hash (`bcrypt.hash(senha, 10)`); a resposta nunca devolve a senha nem o hash.
+- E-mail já cadastrado → `409`.
+
+Resposta `201`:
+
+```json
+{ "id": 1, "nome": "Maria Silva", "email": "maria@email.com", "level": 1 }
+```
+
+### Login — `POST /login`
+
+```json
+{ "email": "maria@email.com", "senha": "123456" }
+```
+
+- Falta de `email` ou `senha` → `400`.
+- E-mail inexistente **ou** senha incorreta → mesmo `401` com `"Credenciais inválidas"` (não revela se o e-mail existe).
+- Sucesso → `200`. O payload do token contém `id`, `nome` e `level`; a expiração vem de `JWT_EXPIRES_IN`.
+
+```json
+{ "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...", "mensagem": "Autenticação realizada com sucesso" }
+```
+
+### Middleware de autenticação — `src/middlewares/auth.js`
+
+1. Lê o cabeçalho `Authorization` no formato `Bearer <token>`.
+2. Sem cabeçalho ou formato errado → `401 "Token não informado"`.
+3. Valida com `jwt.verify(token, process.env.JWT_SECRET)`.
+4. Token inválido, adulterado ou expirado → `401 "Token inválido ou expirado"`.
+5. Token válido → salva os dados em `req.usuario` e chama `next()`.
+
+É aplicado apenas em `POST`, `PUT` e `DELETE` de `/veiculos`, como segundo argumento da rota:
+
+```js
+router.post('/veiculos', auth, controllerVeiculos.criar);
+```
 
 ### Corpo de POST e PUT
 
@@ -104,15 +201,61 @@ SELECT enum_range(NULL::status_producao_enum);
 
 ### Validações e códigos HTTP
 
+- `401`: token ausente, mal formatado, inválido ou expirado (rotas protegidas) ou credenciais inválidas (login).
+- `409`: e-mail já cadastrado.
 - `400`: campo obrigatório ausente, tipo inválido, id não numérico, JSON malformado ou valor fora do enum.
 - `404`: id inexistente em GET, PUT e DELETE.
 - `500`: erro inesperado do servidor.
 
 Todas as consultas usam o Knex (`select`, `insert`, `update`, `del`), sem concatenar valores em SQL.
 
-## Testes (Thunder Client)
+## Testes — Etapa 2 (autenticação)
 
-Testes feitos com o Thunder Client, usando o banco do enunciado.
+Fluxo: cadastrar usuário → fazer login → copiar o `token` → enviar em **Headers** como `Authorization: Bearer <token>` (no Thunder Client também dá para usar a aba **Auth → Bearer**).
+
+| # | Cenário | Requisição | Esperado |
+|---|---|---|---|
+| A1 | Cadastrar usuário (sucesso) | `POST /usuarios` com nome, email e senha | 201 + `id, nome, email, level` (sem senha) |
+| A2 | Cadastrar sem campo obrigatório | `POST /usuarios` sem `senha` | 400 |
+| A3 | Senha curta | `POST /usuarios` com `senha: "123"` | 400 |
+| A4 | E-mail duplicado | `POST /usuarios` repetindo o e-mail do A1 | 409 |
+| A5 | Login (sucesso) | `POST /login` com e-mail e senha corretos | 200 + `token` |
+| A6 | Login sem campos | `POST /login` sem `senha` | 400 |
+| A7 | Login com senha errada | `POST /login` com senha incorreta | 401 "Credenciais inválidas" |
+| A8 | Login com e-mail inexistente | `POST /login` com e-mail não cadastrado | 401 "Credenciais inválidas" (mesma resposta do A7) |
+| A9 | Rota protegida sem token | `POST /veiculos` sem `Authorization` | 401 "Token não informado" |
+| A10 | Token mal formatado | `POST /veiculos` com `Authorization: abc123` | 401 "Token não informado" |
+| A11 | Token inválido/adulterado | `POST /veiculos` com `Authorization: Bearer xyz` | 401 "Token inválido ou expirado" |
+| A12 | POST com token válido | `POST /veiculos` com `Bearer <token>` | 201 |
+| A13 | PUT com token válido | `PUT /veiculos/:id` com `Bearer <token>` | 200 |
+| A14 | DELETE com token válido | `DELETE /veiculos/:id` com `Bearer <token>` | 204 |
+| A15 | GET continua público | `GET /veiculos` sem token | 200 |
+| A16 | Senha guardada como hash | `SELECT email, senha FROM usuarios;` no Neon | coluna `senha` começa com `$2b$10$` |
+
+### Resultados — Etapa 2
+
+<!-- Salve os prints em prints/etapa2/ com estes nomes -->
+
+![A1 - cadastro 201](prints/etapa2/a01-usuario-cadastro-201.png)
+![A2 - cadastro sem senha 400](prints/etapa2/a02-usuario-sem-senha-400.png)
+![A3 - senha curta 400](prints/etapa2/a03-usuario-senha-curta-400.png)
+![A4 - e-mail duplicado 409](prints/etapa2/a04-usuario-email-duplicado-409.png)
+![A5 - login 200](prints/etapa2/a05-login-sucesso-200.png)
+![A6 - login sem campos 400](prints/etapa2/a06-login-sem-campos-400.png)
+![A7 - senha errada 401](prints/etapa2/a07-login-senha-errada-401.png)
+![A8 - e-mail inexistente 401](prints/etapa2/a08-login-email-inexistente-401.png)
+![A9 - sem token 401](prints/etapa2/a09-post-sem-token-401.png)
+![A10 - token mal formatado 401](prints/etapa2/a10-post-token-mal-formatado-401.png)
+![A11 - token inválido 401](prints/etapa2/a11-post-token-invalido-401.png)
+![A12 - POST com token 201](prints/etapa2/a12-post-com-token-201.png)
+![A13 - PUT com token 200](prints/etapa2/a13-put-com-token-200.png)
+![A14 - DELETE com token 204](prints/etapa2/a14-delete-com-token-204.png)
+![A15 - GET público 200](prints/etapa2/a15-get-publico-200.png)
+![A16 - hash no banco](prints/etapa2/a16-senha-hash-banco.png)
+
+## Testes — Etapa 1 (CRUD de veículos, Thunder Client)
+
+Testes feitos com o Thunder Client, usando o banco do enunciado. A partir da Etapa 2, os testes de `POST`, `PUT` e `DELETE` precisam do cabeçalho `Authorization: Bearer <token>`.
 
 | # | Cenário | Requisição | Esperado |
 |---|---|---|---|
@@ -154,4 +297,6 @@ Testes feitos com o Thunder Client, usando o banco do enunciado.
 
 ## Observações
 
-- O arquivo `.env` contém credenciais e está no `.gitignore`; não deve ser enviado ao GitHub. A pasta `node_modules` também é ignorada.
+- O arquivo `.env` contém credenciais e o `JWT_SECRET`; está no `.gitignore` e não deve ser enviado ao GitHub. A pasta `node_modules` também é ignorada.
+- O `.env.example` traz apenas os nomes das variáveis, sem valores reais.
+- Nenhum segredo aparece no código-fonte: o servidor não inicia se `JWT_SECRET` não estiver definido.

@@ -7,4 +7,7 @@ module.exports = {
     ssl: { rejectUnauthorized: false },
   },
   pool: { min: 0, max: 5 },
+  migrations: {
+    directory: './src/database/migrations',
+  },
 };

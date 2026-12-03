@@ -4,6 +4,11 @@ const express = require('express');
 const cors = require('cors');
 const routes = require('./src/routes');
 
+if (!process.env.JWT_SECRET) {
+  console.error('Erro: defina a variável JWT_SECRET no arquivo .env');
+  process.exit(1);
+}
+
 const app = express();
 
 app.use(cors());
